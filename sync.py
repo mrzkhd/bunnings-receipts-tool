@@ -112,15 +112,33 @@ def _download_loop(page, ds, refs_meta, delay_ms):
     return new
 
 
-def _list_all(page, body):
+def _list_all(page, body, start_cutoff):
+    """List receipts, newest first. De-dupe by ref and stop early once results
+    pass below `start_cutoff` (YYYY-MM-DD) — the API sorts transactionDate desc,
+    so older pages can't contain anything inside our window.
+    """
     log.info("listing receipts from the Bunnings API…")
-    refs, token, pages = [], None, 0
+    seen, refs, token, pages = set(), [], None, 0
     while True:
         raw = api.search_page(page, body, token)
         items, token = api.shape_listing(raw)
-        refs.extend(items)
+        new_here = 0
+        for it in items:
+            r = it.get("ref")
+            if r and r not in seen:
+                seen.add(r)
+                refs.append(it)
+                new_here += 1
         pages += 1
-        log.info("  page %d: %d receipts (%d total)", pages, len(items), len(refs))
+        log.info("  page %d: %d rows (%d new, %d unique so far)",
+                 pages, len(items), new_here, len(refs))
+        dates = [it["date"][:10] for it in items if it.get("date")]
+        if dates and max(dates) < start_cutoff:
+            log.info("  whole page older than %s — stopping listing", start_cutoff)
+            break
+        if new_here == 0:
+            log.info("  page added no new receipts — stopping (pagination exhausted)")
+            break
         if not token or pages >= sync_logic.MAX_PAGES:
             if pages >= sync_logic.MAX_PAGES:
                 log.warning("hit MAX_PAGES (%d) — stopping listing", sync_logic.MAX_PAGES)
@@ -159,14 +177,23 @@ def run_sync(args):
         context, page = auth.open_logged_in_page(
             pw, headless=args.headless, token=token, keep_session_dir=keep,
             auth_probe=probe)
+        cutoff = start[:10]
         try:
             # listing with one re-login retry on auth expiry
             try:
-                refs_meta = _list_all(page, body)
+                refs_meta = _list_all(page, body, cutoff)
             except api.AuthExpired:
                 log.warning("session expired during listing — re-logging in")
                 context, page = _relogin(context)
-                refs_meta = _list_all(page, body)
+                refs_meta = _list_all(page, body, cutoff)
+            # Safety net: keep only receipts actually within [start, end], in case
+            # the server ignored the date window in the request body.
+            end_cut = end[:10]
+            before = len(refs_meta)
+            refs_meta = [m for m in refs_meta
+                         if m.get("date") and cutoff <= m["date"][:10] <= end_cut]
+            log.info("listing complete: %d receipts in window %s..%s (from %d listed)",
+                     len(refs_meta), cutoff, end_cut, before)
             ds.save_listing(refs_meta)  # checkpoint
             # download with one re-login retry; resume from checkpoint
             try:
