@@ -91,6 +91,19 @@ def do_rebuild(data_dir, write_html=True):
     return summary
 
 
+def save_state_from_store(ds):
+    """Recompute state.json from the corpus on disk: latest_receipt = newest
+    receipt date, receipts = count. Never blanks an existing latest_receipt if
+    the corpus is unexpectedly empty (defensive against wiping the sync window).
+    """
+    receipts = build.receipts_from_store(ds)
+    dates = [r["date"][:10] for r in receipts if r.get("date")]
+    prior = ds.load_state().get("latest_receipt", "")
+    latest = max(dates) if dates else prior
+    ds.save_state({"latest_receipt": latest, "receipts": len(receipts)})
+    return latest, len(receipts)
+
+
 def _download_loop(page, ds, refs_meta, delay_ms):
     """Download + derive each new ref. Per-receipt atomic commit."""
     on_disk = ds.pdf_refs_on_disk()
@@ -209,12 +222,10 @@ def run_sync(args):
     # HTML first, then state.json as the very last write (commit point): if a
     # crash lands between them, the window has NOT advanced, so the next run
     # re-covers the same dates and regenerates the HTML — no receipt is skipped.
-    receipts = build.receipts_from_store(ds)
     if not args.no_html:
         do_rebuild(DATA_DIR, write_html=True)
-    latest = max((r["date"][:10] for r in receipts if r.get("date")), default="")
-    ds.save_state({"latest_receipt": latest, "receipts": len(receipts)})
-    print(f"sync complete: {new_total} new receipts, {len(receipts)} total → "
+    latest, total = save_state_from_store(ds)
+    print(f"sync complete: {new_total} new receipts, {total} total (latest {latest}) → "
           f"{os.path.join(DATA_DIR, 'bunnings_items.html')}")
 
 
@@ -249,6 +260,9 @@ def main(argv=None):
             old_meta_path=os.path.join(REPO_ROOT, "..", "receipts_meta.json"))
         print(f"migrated {n} receipts; running rebuild to decode barcodes…")
         do_rebuild(DATA_DIR, write_html=not args.no_html)
+        latest, total = save_state_from_store(ds)
+        print(f"corpus now {total} receipts, latest {latest} — future "
+              f"`sync.py` runs will fetch only newer ones.")
         if not args.no_html and not args.no_open:
             open_html()
         return 0
