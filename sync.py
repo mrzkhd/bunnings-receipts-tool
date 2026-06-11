@@ -1,0 +1,218 @@
+#!/usr/bin/env python3
+"""Bunnings receipts sync CLI.
+
+Re-running is always safe: it only adds new receipts. See docs/specs.
+"""
+import argparse
+import logging
+import os
+import subprocess
+import sys
+
+from lib import api, auth, build, sync_logic
+from lib.store import DataStore
+from lib.page import render_page
+
+log = logging.getLogger("bunnings")
+REPO_ROOT = os.path.dirname(os.path.abspath(__file__))
+DATA_DIR = os.path.join(REPO_ROOT, "data")
+
+
+def build_parser():
+    p = argparse.ArgumentParser(description="Sync Bunnings receipts locally.")
+    p.add_argument("--full", action="store_true", help="ignore saved window; full history")
+    p.add_argument("--rebuild", action="store_true", help="no network; rebuild from disk")
+    p.add_argument("--no-html", action="store_true", help="sync only; skip HTML")
+    p.add_argument("--headless", action="store_true", help="run browser headless")
+    p.add_argument("--keep-session", action="store_true",
+                   help="persist browser profile under data/ (sensitive!)")
+    p.add_argument("--clear-session", action="store_true",
+                   help="delete the saved browser profile and exit")
+    p.add_argument("--token", metavar="SPEC", default=None,
+                   help="'-' to read a session token from stdin, or '@file'")
+    p.add_argument("--delay", type=int, default=300,
+                   help="ms between PDF downloads (default 300)")
+    p.add_argument("--migrate", action="store_true",
+                   help="import the prototype corpus from ../ into data/")
+    return p
+
+
+def check_data_gitignored(repo_root):
+    """Return 'ok' if data/ is ignored, abort the program if tracked, 'warn' if
+    git is unavailable / not a repo."""
+    # --no-index makes check-ignore work on paths that do not exist yet (first run).
+    probe = os.path.join(repo_root, "data", "receipts_meta.json")
+    try:
+        r = subprocess.run(["git", "-C", repo_root, "check-ignore", "--no-index", probe],
+                           capture_output=True, text=True)
+    except FileNotFoundError:
+        log.warning("git not found — cannot verify data/ is ignored; ensure it is not tracked")
+        return "warn"
+    if r.returncode == 0:
+        return "ok"
+    # exit 1 = not ignored; but if not a git repo, git prints a fatal error on stderr
+    if "not a git repository" in r.stderr.lower():
+        log.warning("not a git repository — skipping data/ ignore check")
+        return "warn"
+    sys.stderr.write("ABORT: data/ is NOT gitignored. Refusing to run to avoid "
+                     "committing personal receipts. Fix .gitignore first.\n")
+    raise SystemExit(2)
+
+
+def do_rebuild(data_dir, write_html=True):
+    ds = DataStore(data_dir)
+    summary = build.rebuild_from_disk(ds)
+    if summary["missing_pdf"]:
+        log.warning("%d meta entries have no PDF on disk: %s",
+                    len(summary["missing_pdf"]), summary["missing_pdf"][:5])
+    if write_html:
+        html = render_page(build.receipts_from_store(ds))
+        out = os.path.join(data_dir, "bunnings_items.html")
+        tmp = out + ".tmp"
+        with open(tmp, "w") as f:
+            f.write(html)
+        os.replace(tmp, out)
+    return summary
+
+
+def _download_loop(page, ds, refs_meta, delay_ms):
+    """Download + derive each new ref. Per-receipt atomic commit."""
+    new = 0
+    on_disk = ds.pdf_refs_on_disk()
+    for m in refs_meta:
+        ref = m["ref"]
+        if ref in on_disk:
+            continue
+        pdf = api.fetch_pdf(page, ref, delay_ms=delay_ms)   # may raise AuthExpired
+        ds.write_pdf(ref, pdf)
+        ds.upsert_meta(ref, {"date": m["date"], "store": m["store"],
+                             "total": m["total"], "qty": m["qty"], "barcode": None})
+        build.ensure_derived(ds, ref)   # text + parsed + barcode decode
+        on_disk.add(ref)                # grow dedup set within the run
+        new += 1
+    return new
+
+
+def _list_all(page, body):
+    refs, token, pages = [], None, 0
+    while True:
+        raw = api.search_page(page, body, token)
+        items, token = api.shape_listing(raw)
+        refs.extend(items)
+        pages += 1
+        if not token or pages >= sync_logic.MAX_PAGES:
+            if pages >= sync_logic.MAX_PAGES:
+                log.warning("hit MAX_PAGES (%d) — stopping listing", sync_logic.MAX_PAGES)
+            break
+    return refs
+
+
+def run_sync(args):
+    ds = DataStore(DATA_DIR)
+    ds.cleanup_tmp()
+    # self-heal any orphaned PDFs before touching the network
+    build.rebuild_from_disk(ds)
+
+    from playwright.sync_api import sync_playwright
+    today = __import__("datetime").date.today().isoformat()
+    state = ds.load_state()
+    start, end = sync_logic.compute_window(state, today, args.full)
+    body = api.search_body(start, end)
+
+    token = auth.load_token(args.token, repo_root=REPO_ROOT) if args.token else None
+    creds = auth.creds_from_env()
+    if not token and not (creds[0] and creds[1]):
+        creds = auth.prompt_creds()
+
+    keep = os.path.join(DATA_DIR, "browser_profile") if args.keep_session else None
+    new_total = 0
+    def _relogin(old_context):
+        # Close the old context FIRST — two persistent contexts on the same
+        # profile dir would deadlock/corrupt it (C1). Re-read creds from env so
+        # no extra plaintext copy lingers; prompt only if env is empty.
+        old_context.close()
+        c = auth.creds_from_env()
+        if not (c[0] and c[1]):
+            c = creds
+        return auth.open_logged_in_page(
+            pw, headless=args.headless, token=token, keep_session_dir=keep, creds=c)
+
+    with sync_playwright() as pw:
+        context, page = auth.open_logged_in_page(
+            pw, headless=args.headless, token=token,
+            keep_session_dir=keep, creds=creds)
+        try:
+            # listing with one re-login retry on auth expiry
+            try:
+                refs_meta = _list_all(page, body)
+            except api.AuthExpired:
+                log.warning("session expired during listing — re-logging in")
+                context, page = _relogin(context)
+                refs_meta = _list_all(page, body)
+            ds.save_listing(refs_meta)  # checkpoint
+            # download with one re-login retry; resume from checkpoint
+            try:
+                new_total = _download_loop(page, ds, refs_meta, args.delay)
+            except api.AuthExpired:
+                log.warning("session expired during download — re-logging in and resuming")
+                context, page = _relogin(context)
+                new_total += _download_loop(page, ds, ds.load_listing(), args.delay)
+            ds.clear_listing()
+        finally:
+            context.close()
+
+    # HTML first, then state.json as the very last write (commit point): if a
+    # crash lands between them, the window has NOT advanced, so the next run
+    # re-covers the same dates and regenerates the HTML — no receipt is skipped.
+    receipts = build.receipts_from_store(ds)
+    if not args.no_html:
+        do_rebuild(DATA_DIR, write_html=True)
+    latest = max((r["date"][:10] for r in receipts if r.get("date")), default="")
+    ds.save_state({"latest_receipt": latest, "receipts": len(receipts)})
+    print(f"sync complete: {new_total} new receipts, {len(receipts)} total → "
+          f"{os.path.join(DATA_DIR, 'bunnings_items.html')}")
+
+
+class _RedactFilter(logging.Filter):
+    """Defence-in-depth: scrub anything secret-shaped from every log record."""
+    def filter(self, record):
+        record.msg = sync_logic.redact(str(record.msg))
+        return True
+
+
+def main(argv=None):
+    logging.basicConfig(level=logging.INFO, format="%(message)s")
+    logging.getLogger("bunnings").addFilter(_RedactFilter())
+    args = build_parser().parse_args(argv)
+    check_data_gitignored(REPO_ROOT)
+
+    if args.clear_session:
+        import shutil
+        prof = os.path.join(DATA_DIR, "browser_profile")
+        if os.path.isdir(prof):
+            shutil.rmtree(prof); print("cleared", prof)
+        else:
+            print("no saved session")
+        return 0
+    if args.migrate:
+        from lib.migrate import migrate_corpus
+        ds = DataStore(DATA_DIR)
+        n = migrate_corpus(
+            ds,
+            old_pdf_dir=os.path.join(REPO_ROOT, "..", "receipts", "pdf"),
+            old_text_dir=os.path.join(REPO_ROOT, "..", "receipts", "text"),
+            old_meta_path=os.path.join(REPO_ROOT, "..", "receipts_meta.json"))
+        print(f"migrated {n} receipts; running rebuild to decode barcodes…")
+        do_rebuild(DATA_DIR, write_html=not args.no_html)
+        return 0
+    if args.rebuild:
+        s = do_rebuild(DATA_DIR, write_html=not args.no_html)
+        print(f"rebuild: processed {s['processed']}, decoded {s['barcodes_decoded']}, "
+              f"still null {len(s['still_null'])}, missing pdf {len(s['missing_pdf'])}")
+        return 0
+    run_sync(args)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
