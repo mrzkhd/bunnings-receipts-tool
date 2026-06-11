@@ -34,7 +34,23 @@ def build_parser():
                    help="ms between PDF downloads (default 300)")
     p.add_argument("--migrate", action="store_true",
                    help="import the prototype corpus from ../ into data/")
+    p.add_argument("--no-open", action="store_true",
+                   help="do not open the generated HTML in a browser when done")
     return p
+
+
+HTML_PATH = os.path.join(DATA_DIR, "bunnings_items.html")
+
+
+def open_html(path=HTML_PATH):
+    """Open the generated page in the default browser (best effort)."""
+    if not os.path.exists(path):
+        return
+    import webbrowser
+    if webbrowser.open("file://" + os.path.abspath(path)):
+        print(f"opened {path}")
+    else:
+        print(f"open it manually: {path}")
 
 
 def check_data_gitignored(repo_root):
@@ -204,13 +220,19 @@ def main(argv=None):
             old_meta_path=os.path.join(REPO_ROOT, "..", "receipts_meta.json"))
         print(f"migrated {n} receipts; running rebuild to decode barcodes…")
         do_rebuild(DATA_DIR, write_html=not args.no_html)
+        if not args.no_html and not args.no_open:
+            open_html()
         return 0
     if args.rebuild:
         s = do_rebuild(DATA_DIR, write_html=not args.no_html)
         print(f"rebuild: processed {s['processed']}, decoded {s['barcodes_decoded']}, "
               f"still null {len(s['still_null'])}, missing pdf {len(s['missing_pdf'])}")
+        if not args.no_html and not args.no_open:
+            open_html()
         return 0
     run_sync(args)
+    if not args.no_html and not args.no_open:
+        open_html()
     return 0
 
 

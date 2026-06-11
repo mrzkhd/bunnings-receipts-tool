@@ -78,8 +78,9 @@ Routine update (only fetches receipts since the last sync):
 python3 sync.py
 ```
 
-Then open `data/bunnings_items.html` in any browser. Search by item name or
-number; click a receipt (or any item row) to show its scannable barcode.
+When it finishes it opens `data/bunnings_items.html` in your browser
+automatically (pass `--no-open` to skip). Search by item name or number; click a
+receipt (or any item row) to show its scannable barcode.
 
 ### How login works
 
@@ -108,6 +109,7 @@ opt into `--keep-session`).
 | `--clear-session` | Delete the saved browser profile and exit. |
 | `--token -` / `--token @file` | Skip browser automation and inject a session token from stdin or a file (escape hatch if the login page changes). Bare tokens on the command line are rejected — they would leak into shell history. |
 | `--delay N` | Milliseconds between PDF downloads (default 300) to avoid rate limits. |
+| `--no-open` | Don't open the generated HTML in a browser when done (it opens automatically by default). |
 | `--migrate` | One-time import of an existing receipt corpus from the parent prototype directory into `data/`. |
 
 ### If Bunnings rotates the API client id

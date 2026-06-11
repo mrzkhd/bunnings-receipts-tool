@@ -63,5 +63,9 @@ Setup complete. Run the tool with:
   $PY sync.py --full       # re-fetch full history
   $PY sync.py --rebuild    # no network: rebuild HTML from PDFs on disk
 
-Then open: data/bunnings_items.html
+View the output (searchable page with click-to-show barcodes):
+
+  open data/bunnings_items.html              # macOS
+  xdg-open data/bunnings_items.html          # Linux
+  # or just open that file in any web browser
 EOF
