@@ -53,7 +53,7 @@ echo "==> Downloading Chromium for Playwright (~150 MB, first time only)"
 
 echo
 echo "==> Verifying"
-"$PY" -c "import playwright; print('    playwright', playwright.__version__, 'OK')"
+"$PY" -c "import importlib.metadata as m; print('    playwright', m.version('playwright'), 'OK')"
 
 cat <<EOF
 
