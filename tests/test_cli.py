@@ -11,9 +11,9 @@ def test_parser_defaults():
 def test_parser_flags():
     args = build_parser().parse_args(
         ["--full", "--headless", "--rebuild", "--no-html", "--delay", "0",
-         "--keep-session", "--token", "-"])
+         "--ephemeral", "--token", "-"])
     assert args.full and args.headless and args.rebuild and args.no_html
-    assert args.delay == 0 and args.keep_session and args.token == "-"
+    assert args.delay == 0 and args.ephemeral and args.token == "-"
 
 
 def test_gitignore_guard_aborts_when_tracked(tmp_path):

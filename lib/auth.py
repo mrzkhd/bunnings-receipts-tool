@@ -63,8 +63,8 @@ def open_logged_in_page(playwright, *, headless=False, token=None,
     logged in by polling `auth_probe(page) -> (ok, status)` — no key press
     needed. The tool never asks for or types your password.
 
-    - keep_session_dir: persistent context (opt-in --keep-session); otherwise an
-      EPHEMERAL in-memory context (default; nothing on disk).
+    - keep_session_dir: persistent profile dir (default — caches the session so
+      later runs skip login); None for an EPHEMERAL in-memory context (--ephemeral).
     - auth_probe: callable(page) -> (ok: bool, status). If None, returns
       immediately without waiting (used with --token / headless).
     """
@@ -80,6 +80,12 @@ def open_logged_in_page(playwright, *, headless=False, token=None,
     page.goto(BUNNINGS_HOME_URL, wait_until="domcontentloaded")
 
     if auth_probe is not None:
+        # If a cached session (persisted profile) is still valid, reuse it
+        # silently — no sign-in prompt.
+        ok, _status = auth_probe(page)
+        if ok:
+            print(">>> Reusing cached login session.")
+            return context, page
         print("\n>>> A Bunnings window is open. Sign in there (Account > Sign in).\n"
               ">>> No need to touch this terminal — I'll detect login automatically.")
         deadline = wait_seconds / poll_seconds

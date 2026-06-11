@@ -26,13 +26,14 @@ git-ignored `data/` directory and is **never committed**.
   effectively a returns-desk bearer token — plus your full purchase history.
   Treat them like the original PDFs: do not email them, host them on a web
   server, or sync them to a public cloud folder.
-- **Credentials are never saved.** Your email/password are read from environment
-  variables or an interactive prompt and used only to fill the login form. By
-  default the browser session is **ephemeral** (in memory) and gone when the run
-  ends. The optional `--keep-session` flag stores a browser profile under
-  `data/browser_profile/` to skip future logins — that directory then holds a
-  **live login session** (valid for some time) and is as sensitive as a
-  password. Delete it with `--clear-session`.
+- **Your password is never seen by the tool.** You sign in yourself in the
+  browser window; the tool only reuses the resulting session.
+- **The login session is cached** (by default) under `data/browser_profile/` so
+  you don't have to log in every run — the tool silently reuses it while it's
+  valid and only re-prompts when it expires. That directory holds a **live login
+  session** (cookies) and is as sensitive as a password: it stays in the
+  git-ignored `data/` dir, but don't copy or share it. Delete it any time with
+  `--clear-session`, or run with `--ephemeral` to never cache it.
 - **No telemetry, no external calls** other than to `bunnings.com.au`.
 
 This tool is for accessing **your own** account only.
@@ -86,10 +87,11 @@ receipt (or any item row) to show its scannable barcode.
 
 `sync.py` opens a visible Chromium window on the Bunnings homepage. **You sign
 in yourself** (Account → Sign in), complete any CAPTCHA/MFA/OnePass step, then
-press Enter back in the terminal — the tool takes over from your logged-in
-session. The tool never asks for, prompts for, types, or stores your password;
-it only reuses the browser session you create. Nothing about the login is
-written to disk (unless you opt into `--keep-session`).
+the tool detects it automatically and takes over. The tool never asks for,
+prompts for, types, or stores your password; it only reuses the browser session
+you create. That session is cached under `data/browser_profile/` so later runs
+skip the login while it's still valid (use `--ephemeral` to disable, or
+`--clear-session` to wipe it).
 
 ### Flags
 
@@ -99,8 +101,8 @@ written to disk (unless you opt into `--keep-session`).
 | `--rebuild` | No network. Re-extract text, re-decode any missing barcodes, and regenerate the HTML from the PDFs already on disk. |
 | `--no-html` | Sync only; skip regenerating the HTML. |
 | `--headless` | Run the browser without a window (only works if no challenge appears). |
-| `--keep-session` | Persist the browser profile under `data/browser_profile/` for fewer logins (sensitive — see Privacy). |
-| `--clear-session` | Delete the saved browser profile and exit. |
+| `--ephemeral` | Don't cache the login session on disk — sign in fresh every run. |
+| `--clear-session` | Delete the cached login session and exit. |
 | `--token -` / `--token @file` | Skip browser automation and inject a session token from stdin or a file (escape hatch if the login page changes). Bare tokens on the command line are rejected — they would leak into shell history. |
 | `--delay N` | Milliseconds between PDF downloads (default 300) to avoid rate limits. |
 | `--no-open` | Don't open the generated HTML in a browser when done (it opens automatically by default). |

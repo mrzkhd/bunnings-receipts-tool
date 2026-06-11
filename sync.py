@@ -24,10 +24,10 @@ def build_parser():
     p.add_argument("--rebuild", action="store_true", help="no network; rebuild from disk")
     p.add_argument("--no-html", action="store_true", help="sync only; skip HTML")
     p.add_argument("--headless", action="store_true", help="run browser headless")
-    p.add_argument("--keep-session", action="store_true",
-                   help="persist browser profile under data/ (sensitive!)")
+    p.add_argument("--ephemeral", action="store_true",
+                   help="don't cache the login session on disk (log in every run)")
     p.add_argument("--clear-session", action="store_true",
-                   help="delete the saved browser profile and exit")
+                   help="delete the cached login session and exit")
     p.add_argument("--token", metavar="SPEC", default=None,
                    help="'-' to read a session token from stdin, or '@file'")
     p.add_argument("--delay", type=int, default=300,
@@ -173,7 +173,9 @@ def run_sync(args):
 
     token = auth.load_token(args.token, repo_root=REPO_ROOT) if args.token else None
 
-    keep = os.path.join(DATA_DIR, "browser_profile") if args.keep_session else None
+    # Cache the login session by default (persistent browser profile); --ephemeral
+    # opts out. A --token implies the caller manages auth, so no profile.
+    keep = None if (args.ephemeral or token) else os.path.join(DATA_DIR, "browser_profile")
     # Auto-detect login by polling the receipts API — unless a token was supplied
     # (already authenticated) or running headless (no manual sign-in possible).
     probe = None if (token or args.headless) else api.probe_authenticated
