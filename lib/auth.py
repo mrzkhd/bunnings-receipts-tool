@@ -9,6 +9,7 @@ Security model:
 """
 import os
 import sys
+import time
 
 
 class TokenError(Exception):
@@ -48,16 +49,24 @@ def warn_if_debug_env():
 BUNNINGS_HOME_URL = "https://www.bunnings.com.au/"
 
 
+class LoginTimeout(Exception):
+    pass
+
+
 def open_logged_in_page(playwright, *, headless=False, token=None,
-                        keep_session_dir=None):
+                        keep_session_dir=None, auth_probe=None,
+                        wait_seconds=300, poll_seconds=3):
     """Return (context, page) with an authenticated bunnings.com.au session.
 
     The browser opens on the Bunnings homepage; you sign in manually (handles
-    CAPTCHA/MFA/OnePass reliably) and press Enter in the terminal when done. The
-    tool never asks for or types your password — it only reuses your session.
+    CAPTCHA/MFA/OnePass reliably). The tool then **auto-detects** when you're
+    logged in by polling `auth_probe(page) -> (ok, status)` — no key press
+    needed. The tool never asks for or types your password.
 
     - keep_session_dir: persistent context (opt-in --keep-session); otherwise an
       EPHEMERAL in-memory context (default; nothing on disk).
+    - auth_probe: callable(page) -> (ok: bool, status). If None, returns
+      immediately without waiting (used with --token / headless).
     """
     warn_if_debug_env()
     if keep_session_dir:
@@ -69,11 +78,24 @@ def open_logged_in_page(playwright, *, headless=False, token=None,
         context = browser.new_context()   # ephemeral; no user_data_dir
         page = context.new_page()
     page.goto(BUNNINGS_HOME_URL, wait_until="domcontentloaded")
-    if not headless:
-        print("\n>>> A Bunnings window is open. Sign in there (Account > Sign in),\n"
-              ">>> navigate so you're logged in, then press Enter here to continue...")
-        try:
-            input()
-        except EOFError:
-            pass  # non-interactive; assume the session is ready (e.g. --token)
+
+    if auth_probe is not None:
+        print("\n>>> A Bunnings window is open. Sign in there (Account > Sign in).\n"
+              ">>> No need to touch this terminal — I'll detect login automatically.")
+        deadline = wait_seconds / poll_seconds
+        announced = False
+        n = 0
+        while n < deadline:
+            ok, status = auth_probe(page)
+            if ok:
+                print(">>> Login detected — continuing.")
+                return context, page
+            if not announced:
+                print("    waiting for sign-in… (this message won't repeat)")
+                announced = True
+            time.sleep(poll_seconds)
+            n += 1
+        raise LoginTimeout(
+            f"still not logged in after {wait_seconds}s "
+            f"(last API status: {status}). Sign in and re-run.")
     return context, page

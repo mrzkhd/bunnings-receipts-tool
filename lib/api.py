@@ -78,6 +78,24 @@ def _eval(page, js, arg):
     return res
 
 
+def probe_authenticated(page):
+    """Cheap in-page call to tell whether the session is logged in yet.
+
+    Returns (ok, status): ok=True when the receipts BFF answers 200 (we have a
+    valid session). 401/403/redirect => not logged in yet. Never raises.
+    """
+    import datetime
+    today = datetime.date.today()
+    body = search_body(
+        (today - datetime.timedelta(days=1)).isoformat() + "T00:00:00",
+        today.isoformat() + "T00:00:00")
+    try:
+        res = page.evaluate(_FETCH_JS, [SEARCH_PATH, "POST", body, client_id()])
+    except Exception:
+        return False, None
+    return res.get("status") == 200, res.get("status")
+
+
 def search_page(page, body, continuation):
     path = SEARCH_PATH
     b = dict(body)
