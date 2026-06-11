@@ -111,7 +111,15 @@ def probe_authenticated(page):
         res = page.evaluate(_FETCH_JS, [SEARCH_PATH, "POST", body, client_id(), FETCH_TIMEOUT_MS])
     except Exception:
         return False, None
-    return res.get("status") == 200, res.get("status")
+    # Require a real JSON API response, not just any 200 (a Cloudflare/login
+    # interstitial can return 200 with HTML — that is NOT "logged in").
+    if res.get("status") != 200:
+        return False, res.get("status")
+    try:
+        json.loads(res.get("text") or "")
+    except ValueError:
+        return False, "200/non-json"
+    return True, 200
 
 
 def search_page(page, body, continuation):
@@ -120,7 +128,14 @@ def search_page(page, body, continuation):
     if continuation:
         b["continuationToken"] = continuation
     res = _eval(page, _FETCH_JS, [path, "POST", b, client_id(), FETCH_TIMEOUT_MS])
-    return json.loads(res["text"])
+    text = res.get("text") or ""
+    try:
+        return json.loads(text)
+    except ValueError:
+        snippet = text[:300].replace("\n", " ")
+        raise RuntimeError(
+            f"receipts search returned non-JSON (HTTP {res.get('status')}). "
+            f"Body starts with: {snippet!r}") from None
 
 
 def fetch_pdf(page, ref, delay_ms=300):
