@@ -41,14 +41,26 @@ This tool is for accessing **your own** account only.
 
 ## Install
 
-Requires Python 3.10+.
+Requires Python 3.10+. One command sets everything up (creates a local `.venv`,
+installs Playwright, and downloads Chromium):
+
+```bash
+./setup.sh           # runtime only
+./setup.sh --dev     # also install pytest for running the tests
+```
+
+It's idempotent — safe to re-run. After it finishes, run the tool with
+`.venv/bin/python sync.py` (see Usage below).
+
+<details>
+<summary>Manual install (if you'd rather not use the script)</summary>
 
 ```bash
 pip install -r requirements.txt
 playwright install chromium
 ```
-
 (For development/tests: `pip install -r requirements-dev.txt`.)
+</details>
 
 ---
 
