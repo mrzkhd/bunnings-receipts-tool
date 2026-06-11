@@ -46,23 +46,39 @@ def shape_listing(raw):
 
 
 # --- in-page fetch helpers (used by sync.py with a real page) ---
+# Each fetch is bounded by an AbortController timeout so a stalled request fails
+# loudly instead of hanging the whole sync forever.
+FETCH_TIMEOUT_MS = 30000
+
 _FETCH_JS = """
-async ([path, method, body, cid]) => {
-  const opts = {method, headers: {clientid: cid}, credentials: 'include'};
-  if (body) { opts.headers['content-type'] = 'application/json'; opts.body = JSON.stringify(body); }
-  const r = await fetch(path, opts);
-  return {status: r.status, text: await r.text()};
+async ([path, method, body, cid, timeoutMs]) => {
+  const ctl = new AbortController();
+  const t = setTimeout(() => ctl.abort(), timeoutMs);
+  try {
+    const opts = {method, headers: {clientid: cid}, credentials: 'include', signal: ctl.signal};
+    if (body) { opts.headers['content-type'] = 'application/json'; opts.body = JSON.stringify(body); }
+    const r = await fetch(path, opts);
+    return {status: r.status, text: await r.text()};
+  } catch (e) {
+    return {status: 0, text: '', error: String(e)};
+  } finally { clearTimeout(t); }
 }
 """
 
 _FETCH_BIN_JS = """
-async ([path, cid]) => {
-  const r = await fetch(path, {headers: {clientid: cid}, credentials: 'include'});
-  if (r.status !== 200) return {status: r.status, b64: null};
-  const buf = await r.arrayBuffer();
-  let bin = ''; const bytes = new Uint8Array(buf);
-  for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
-  return {status: r.status, b64: btoa(bin)};
+async ([path, cid, timeoutMs]) => {
+  const ctl = new AbortController();
+  const t = setTimeout(() => ctl.abort(), timeoutMs);
+  try {
+    const r = await fetch(path, {headers: {clientid: cid}, credentials: 'include', signal: ctl.signal});
+    if (r.status !== 200) return {status: r.status, b64: null};
+    const buf = await r.arrayBuffer();
+    let bin = ''; const bytes = new Uint8Array(buf);
+    for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+    return {status: r.status, b64: btoa(bin)};
+  } catch (e) {
+    return {status: 0, b64: null, error: String(e)};
+  } finally { clearTimeout(t); }
 }
 """
 
@@ -75,6 +91,8 @@ def _eval(page, js, arg):
     res = page.evaluate(js, arg)
     if res.get("status") == 401:
         raise AuthExpired()
+    if res.get("status") == 0:  # network error / aborted by timeout
+        raise RuntimeError("request failed/timed out: " + str(res.get("error")))
     return res
 
 
@@ -90,7 +108,7 @@ def probe_authenticated(page):
         (today - datetime.timedelta(days=1)).isoformat() + "T00:00:00",
         today.isoformat() + "T00:00:00")
     try:
-        res = page.evaluate(_FETCH_JS, [SEARCH_PATH, "POST", body, client_id()])
+        res = page.evaluate(_FETCH_JS, [SEARCH_PATH, "POST", body, client_id(), FETCH_TIMEOUT_MS])
     except Exception:
         return False, None
     return res.get("status") == 200, res.get("status")
@@ -101,15 +119,15 @@ def search_page(page, body, continuation):
     b = dict(body)
     if continuation:
         b["continuationToken"] = continuation
-    res = _eval(page, _FETCH_JS, [path, "POST", b, client_id()])
+    res = _eval(page, _FETCH_JS, [path, "POST", b, client_id(), FETCH_TIMEOUT_MS])
     return json.loads(res["text"])
 
 
 def fetch_pdf(page, ref, delay_ms=300):
-    detail = _eval(page, _FETCH_JS, [DETAIL_PATH.format(ref=ref), "GET", None, client_id()])
+    detail = _eval(page, _FETCH_JS, [DETAIL_PATH.format(ref=ref), "GET", None, client_id(), FETCH_TIMEOUT_MS])
     serve = json.loads(detail["text"])["data"]["serveUrl"]
     path = rewrite_serve_url(serve)
-    res = _eval(page, _FETCH_BIN_JS, [path, client_id()])
+    res = _eval(page, _FETCH_BIN_JS, [path, client_id(), FETCH_TIMEOUT_MS])
     if delay_ms:
         time.sleep(delay_ms / 1000.0)
     if not res.get("b64"):

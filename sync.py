@@ -93,29 +93,34 @@ def do_rebuild(data_dir, write_html=True):
 
 def _download_loop(page, ds, refs_meta, delay_ms):
     """Download + derive each new ref. Per-receipt atomic commit."""
-    new = 0
     on_disk = ds.pdf_refs_on_disk()
-    for m in refs_meta:
+    todo = [m for m in refs_meta if m["ref"] not in on_disk]
+    if not todo:
+        log.info("no new receipts to download (all %d already on disk)", len(refs_meta))
+        return 0
+    log.info("downloading %d new receipt(s)…", len(todo))
+    new = 0
+    for m in todo:
         ref = m["ref"]
-        if ref in on_disk:
-            continue
+        log.info("  [%d/%d] %s", new + 1, len(todo), ref)
         pdf = api.fetch_pdf(page, ref, delay_ms=delay_ms)   # may raise AuthExpired
         ds.write_pdf(ref, pdf)
         ds.upsert_meta(ref, {"date": m["date"], "store": m["store"],
                              "total": m["total"], "qty": m["qty"], "barcode": None})
         build.ensure_derived(ds, ref)   # text + parsed + barcode decode
-        on_disk.add(ref)                # grow dedup set within the run
         new += 1
     return new
 
 
 def _list_all(page, body):
+    log.info("listing receipts from the Bunnings API…")
     refs, token, pages = [], None, 0
     while True:
         raw = api.search_page(page, body, token)
         items, token = api.shape_listing(raw)
         refs.extend(items)
         pages += 1
+        log.info("  page %d: %d receipts (%d total)", pages, len(items), len(refs))
         if not token or pages >= sync_logic.MAX_PAGES:
             if pages >= sync_logic.MAX_PAGES:
                 log.warning("hit MAX_PAGES (%d) — stopping listing", sync_logic.MAX_PAGES)
