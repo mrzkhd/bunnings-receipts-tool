@@ -1,0 +1,140 @@
+# bunnings-receipts
+
+A personal-use command-line tool that syncs **your own** Bunnings in-store
+e-receipts to your computer, then builds a single-file, searchable HTML page of
+every line item. Click any receipt and it shows a **scannable barcode** — the
+same one printed at the bottom of the receipt, the one the returns desk scans —
+rendered on screen so you can present it from your phone or laptop.
+
+It logs into your account in a real browser window (you complete any
+CAPTCHA/MFA yourself), downloads new receipt PDFs incrementally, decodes the
+Code 128 barcode embedded in each PDF, and regenerates the page. Re-running only
+ever adds new receipts; it never re-downloads or corrupts what you already have.
+
+---
+
+## ⚠️ Privacy — read this first
+
+This repository ships **code only**. Everything personal stays in a local,
+git-ignored `data/` directory and is **never committed**.
+
+- **`data/`** holds your receipt PDFs, extracted text, `receipts_meta.json`, and
+  the generated `bunnings_items.html`. It is git-ignored from the first commit,
+  and `sync.py` refuses to run if `data/` is ever not ignored.
+- **`receipts_meta.json` and `bunnings_items.html` are as sensitive as the
+  receipts themselves.** They contain every barcode payload — which is
+  effectively a returns-desk bearer token — plus your full purchase history.
+  Treat them like the original PDFs: do not email them, host them on a web
+  server, or sync them to a public cloud folder.
+- **Credentials are never saved.** Your email/password are read from environment
+  variables or an interactive prompt and used only to fill the login form. By
+  default the browser session is **ephemeral** (in memory) and gone when the run
+  ends. The optional `--keep-session` flag stores a browser profile under
+  `data/browser_profile/` to skip future logins — that directory then holds a
+  **live login session** (valid for some time) and is as sensitive as a
+  password. Delete it with `--clear-session`.
+- **No telemetry, no external calls** other than to `bunnings.com.au`.
+
+This tool is for accessing **your own** account only.
+
+---
+
+## Install
+
+Requires Python 3.10+.
+
+```bash
+pip install -r requirements.txt
+playwright install chromium
+```
+
+(For development/tests: `pip install -r requirements-dev.txt`.)
+
+---
+
+## Usage
+
+First run (downloads your full history, then builds the page):
+
+```bash
+python3 sync.py --full
+```
+
+Routine update (only fetches receipts since the last sync):
+
+```bash
+python3 sync.py
+```
+
+Then open `data/bunnings_items.html` in any browser. Search by item name or
+number; click a receipt (or any item row) to show its scannable barcode.
+
+### How login works
+
+`sync.py` opens a visible Chromium window at the Bunnings receipts page.
+Provide your credentials via environment variables:
+
+```bash
+export BUNNINGS_EMAIL="you@example.com"
+export BUNNINGS_PASSWORD="..."        # or omit and you'll be prompted
+python3 sync.py
+```
+
+If a CAPTCHA or MFA challenge appears, complete it in the window — the tool
+waits, then continues. Nothing about the login is written to disk (unless you
+opt into `--keep-session`).
+
+### Flags
+
+| Flag | Effect |
+|---|---|
+| `--full` | Ignore the saved sync window; fetch the full history. |
+| `--rebuild` | No network. Re-extract text, re-decode any missing barcodes, and regenerate the HTML from the PDFs already on disk. |
+| `--no-html` | Sync only; skip regenerating the HTML. |
+| `--headless` | Run the browser without a window (only works if no challenge appears). |
+| `--keep-session` | Persist the browser profile under `data/browser_profile/` for fewer logins (sensitive — see Privacy). |
+| `--clear-session` | Delete the saved browser profile and exit. |
+| `--token -` / `--token @file` | Skip browser automation and inject a session token from stdin or a file (escape hatch if the login page changes). Bare tokens on the command line are rejected — they would leak into shell history. |
+| `--delay N` | Milliseconds between PDF downloads (default 300) to avoid rate limits. |
+| `--migrate` | One-time import of an existing receipt corpus from the parent prototype directory into `data/`. |
+
+### If Bunnings rotates the API client id
+
+The tool sends a `clientid` header whose default value is taken from Bunnings'
+own public website JavaScript (it is not a secret). If Bunnings changes it and
+syncing starts returning errors, find the current value in the site's page
+source (search for `clientid`) and set it:
+
+```bash
+export BUNNINGS_CLIENT_ID="<new value>"
+```
+
+---
+
+## How it works
+
+- **Barcode** — each receipt PDF embeds the bottom barcode as an image. The tool
+  reads that image, decodes the **Code 128** payload in pure Python (no
+  dependencies), and stores it. The on-screen barcode is regenerated from that
+  payload and has been verified to scan to the identical value as the original.
+- **Text & items** — receipt text is extracted directly from the PDF (pure
+  Python, via the embedded ToUnicode font map) and parsed into line items.
+- **Safe re-runs** — downloads are per-receipt atomic, metadata is written
+  immediately per receipt, the sync window advances only as the final step, and
+  every run self-heals orphaned files on startup. Interrupting a run never
+  corrupts the corpus.
+
+### macOS-only developer tools
+
+`tools/verify_barcodes.py` cross-checks the pure-Python barcode decoder against
+Apple's Vision framework over the whole corpus. It is a development aid and runs
+on macOS only.
+
+## Scope
+
+In-store (`INSTORE`) e-receipts from the Australian Bunnings site. Online order
+invoices and non-AU sites are out of scope.
+
+## License
+
+MIT — see [LICENSE](LICENSE).
