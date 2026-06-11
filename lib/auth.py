@@ -50,20 +50,25 @@ def warn_if_debug_env():
                          "network data may be printed to your terminal.\n")
 
 
-# --- Playwright login (exercised in manual E2E, Task 16) ---
-BUNNINGS_RECEIPTS_URL = "https://www.bunnings.com.au/account/receipts"
-LOGIN_SUCCESS_HINT = "account"  # URL/state hint after login
+# --- Playwright login ---
+# Land on the site root: it always exists (no 404) and is the right ORIGIN for
+# the same-origin /_apis/v1 receipt calls. The receipts page itself lives behind
+# login and its path changes; we don't need it — only a logged-in session on
+# this origin. The user signs in via the site's own UI.
+BUNNINGS_HOME_URL = "https://www.bunnings.com.au/"
 
 
 def open_logged_in_page(playwright, *, headless=False, token=None,
                         keep_session_dir=None, creds=None):
     """Return (context, page) with an authenticated bunnings.com.au session.
 
-    - token: if given, set it as the session cookie/bearer before navigating.
-    - keep_session_dir: if given, use a persistent context (opt-in --keep-session);
-      otherwise an EPHEMERAL in-memory context (default; nothing on disk).
-    - creds: (email, password) to auto-fill; if None or login form not found,
-      the headed window stays open for manual completion.
+    The browser opens on the Bunnings homepage; you sign in manually (handles
+    CAPTCHA/MFA/OnePass reliably) and press Enter in the terminal when done.
+    `creds`, if provided, is offered as a best-effort autofill but manual login
+    is always the source of truth.
+
+    - keep_session_dir: persistent context (opt-in --keep-session); otherwise an
+      EPHEMERAL in-memory context (default; nothing on disk).
     """
     warn_if_debug_env()
     if keep_session_dir:
@@ -74,19 +79,19 @@ def open_logged_in_page(playwright, *, headless=False, token=None,
         browser = playwright.chromium.launch(headless=headless)
         context = browser.new_context()   # ephemeral; no user_data_dir
         page = context.new_page()
-    page.goto(BUNNINGS_RECEIPTS_URL, wait_until="domcontentloaded")
-    # Auto-fill if creds provided and a login form is present.
-    if creds and creds[0] and creds[1]:
-        try:
-            page.fill("input[type=email], input[name=username]", creds[0], timeout=5000)
-            page.fill("input[type=password]", creds[1], timeout=5000)
-            page.keyboard.press("Enter")
-        except Exception:
-            pass  # fall through to manual completion
+    page.goto(BUNNINGS_HOME_URL, wait_until="domcontentloaded")
     if not headless:
-        print("Complete any login/CAPTCHA in the browser window, then return here.")
+        # Best-effort autofill if a login form happens to be on screen; never relied on.
+        if creds and creds[0] and creds[1]:
+            try:
+                page.fill("input[type=email], input[name=username]", creds[0], timeout=3000)
+                page.fill("input[type=password]", creds[1], timeout=3000)
+            except Exception:
+                pass
+        print("\n>>> A Bunnings window is open. Sign in there (Account > Sign in),\n"
+              ">>> navigate so you're logged in, then press Enter here to continue...")
         try:
-            page.wait_for_url("**" + LOGIN_SUCCESS_HINT + "**", timeout=180000)
-        except Exception:
-            pass
+            input()
+        except EOFError:
+            pass  # non-interactive; assume the session is ready (e.g. --token)
     return context, page
