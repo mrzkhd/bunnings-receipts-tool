@@ -136,27 +136,19 @@ def run_sync(args):
     body = api.search_body(start, end)
 
     token = auth.load_token(args.token, repo_root=REPO_ROOT) if args.token else None
-    creds = auth.creds_from_env()
-    if not token and not (creds[0] and creds[1]):
-        creds = auth.prompt_creds()
 
     keep = os.path.join(DATA_DIR, "browser_profile") if args.keep_session else None
     new_total = 0
     def _relogin(old_context):
         # Close the old context FIRST — two persistent contexts on the same
-        # profile dir would deadlock/corrupt it (C1). Re-read creds from env so
-        # no extra plaintext copy lingers; prompt only if env is empty.
+        # profile dir would deadlock/corrupt it (C1).
         old_context.close()
-        c = auth.creds_from_env()
-        if not (c[0] and c[1]):
-            c = creds
         return auth.open_logged_in_page(
-            pw, headless=args.headless, token=token, keep_session_dir=keep, creds=c)
+            pw, headless=args.headless, token=token, keep_session_dir=keep)
 
     with sync_playwright() as pw:
         context, page = auth.open_logged_in_page(
-            pw, headless=args.headless, token=token,
-            keep_session_dir=keep, creds=creds)
+            pw, headless=args.headless, token=token, keep_session_dir=keep)
         try:
             # listing with one re-login retry on auth expiry
             try:

@@ -1,6 +1,6 @@
 import io
 import pytest
-from lib.auth import load_token, TokenError, creds_from_env
+from lib.auth import load_token, TokenError
 
 
 def test_token_from_stdin(monkeypatch):
@@ -26,10 +26,3 @@ def test_token_file_inside_data_refused(tmp_path):
 def test_bare_token_rejected():
     with pytest.raises(TokenError):
         load_token("rawtokenstring")  # no '-' and no '@' prefix
-
-
-def test_creds_from_env(monkeypatch):
-    monkeypatch.setenv("BUNNINGS_EMAIL", "a@b.com")
-    monkeypatch.setenv("BUNNINGS_PASSWORD", "pw")
-    e, p = creds_from_env()
-    assert e == "a@b.com" and p == "pw"

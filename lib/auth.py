@@ -1,12 +1,12 @@
-"""Authentication: credential loading (disk-safe) + Playwright login.
+"""Authentication: Playwright login (you sign in manually) + token loading.
 
-Credential rules (security-critical):
-- Username/password come ONLY from env vars or an interactive getpass prompt.
+Security model:
+- The tool NEVER asks for, prompts for, stores, or types your password. You sign
+  in yourself in the browser window; the tool only reuses the resulting session.
 - A token is loaded ONLY from stdin ('-') or a file ('@path') outside the repo.
 - A bare token string on the CLI is rejected (it would land in shell history).
 - Nothing credential-like is written to disk by this module.
 """
-import getpass
 import os
 import sys
 
@@ -34,16 +34,6 @@ def load_token(spec, repo_root=None):
                      "accepted (they leak into shell history)")
 
 
-def creds_from_env():
-    return os.environ.get("BUNNINGS_EMAIL"), os.environ.get("BUNNINGS_PASSWORD")
-
-
-def prompt_creds():
-    email = input("Bunnings email: ").strip()
-    password = getpass.getpass("Bunnings password: ")
-    return email, password
-
-
 def warn_if_debug_env():
     if os.environ.get("PWDEBUG") or "pw:" in os.environ.get("DEBUG", ""):
         sys.stderr.write("WARNING: Playwright debug env detected — sensitive "
@@ -59,13 +49,12 @@ BUNNINGS_HOME_URL = "https://www.bunnings.com.au/"
 
 
 def open_logged_in_page(playwright, *, headless=False, token=None,
-                        keep_session_dir=None, creds=None):
+                        keep_session_dir=None):
     """Return (context, page) with an authenticated bunnings.com.au session.
 
     The browser opens on the Bunnings homepage; you sign in manually (handles
-    CAPTCHA/MFA/OnePass reliably) and press Enter in the terminal when done.
-    `creds`, if provided, is offered as a best-effort autofill but manual login
-    is always the source of truth.
+    CAPTCHA/MFA/OnePass reliably) and press Enter in the terminal when done. The
+    tool never asks for or types your password — it only reuses your session.
 
     - keep_session_dir: persistent context (opt-in --keep-session); otherwise an
       EPHEMERAL in-memory context (default; nothing on disk).
@@ -81,13 +70,6 @@ def open_logged_in_page(playwright, *, headless=False, token=None,
         page = context.new_page()
     page.goto(BUNNINGS_HOME_URL, wait_until="domcontentloaded")
     if not headless:
-        # Best-effort autofill if a login form happens to be on screen; never relied on.
-        if creds and creds[0] and creds[1]:
-            try:
-                page.fill("input[type=email], input[name=username]", creds[0], timeout=3000)
-                page.fill("input[type=password]", creds[1], timeout=3000)
-            except Exception:
-                pass
         print("\n>>> A Bunnings window is open. Sign in there (Account > Sign in),\n"
               ">>> navigate so you're logged in, then press Enter here to continue...")
         try:

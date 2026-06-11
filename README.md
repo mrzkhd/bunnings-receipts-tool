@@ -84,18 +84,12 @@ receipt (or any item row) to show its scannable barcode.
 
 ### How login works
 
-`sync.py` opens a visible Chromium window at the Bunnings receipts page.
-Provide your credentials via environment variables:
-
-```bash
-export BUNNINGS_EMAIL="you@example.com"
-export BUNNINGS_PASSWORD="..."        # or omit and you'll be prompted
-python3 sync.py
-```
-
-If a CAPTCHA or MFA challenge appears, complete it in the window — the tool
-waits, then continues. Nothing about the login is written to disk (unless you
-opt into `--keep-session`).
+`sync.py` opens a visible Chromium window on the Bunnings homepage. **You sign
+in yourself** (Account → Sign in), complete any CAPTCHA/MFA/OnePass step, then
+press Enter back in the terminal — the tool takes over from your logged-in
+session. The tool never asks for, prompts for, types, or stores your password;
+it only reuses the browser session you create. Nothing about the login is
+written to disk (unless you opt into `--keep-session`).
 
 ### Flags
 
