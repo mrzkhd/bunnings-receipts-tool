@@ -97,7 +97,9 @@ skip the login while it's still valid (use `--ephemeral` to disable, or
 
 | Flag | Effect |
 |---|---|
-| `--full` | Ignore the saved sync window; fetch the full history. |
+| `--full` | Pull the full history — walks the date range in monthly windows so it isn't capped by API pagination. Also deep-verifies every cached receipt. |
+| `--start YYYY-MM-DD` | Fetch everything from this date onward (implies a full windowed walk + cache verify). Use this to backfill history from a chosen start. |
+| `--verify` | No network: deep-check every cached receipt — revalidate each PDF and re-derive its barcode/items — then rebuild the page. Reports any corrupt PDFs. |
 | `--rebuild` | No network. Re-extract text, re-decode any missing barcodes, and regenerate the HTML from the PDFs already on disk. |
 | `--no-html` | Sync only; skip regenerating the HTML. |
 | `--headless` | Run the browser without a window (only works if no challenge appears). |

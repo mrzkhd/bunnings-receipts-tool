@@ -20,7 +20,12 @@ DATA_DIR = os.path.join(REPO_ROOT, "data")
 
 def build_parser():
     p = argparse.ArgumentParser(description="Sync Bunnings receipts locally.")
-    p.add_argument("--full", action="store_true", help="ignore saved window; full history")
+    p.add_argument("--full", action="store_true",
+                   help="pull full history (walks date windows from the start)")
+    p.add_argument("--start", metavar="YYYY-MM-DD", default=None,
+                   help="earliest date to fetch from (implies a full walk from there)")
+    p.add_argument("--verify", action="store_true",
+                   help="deep-check every cached receipt (re-derive from PDF) and rebuild; no network")
     p.add_argument("--rebuild", action="store_true", help="no network; rebuild from disk")
     p.add_argument("--no-html", action="store_true", help="sync only; skip HTML")
     p.add_argument("--headless", action="store_true", help="run browser headless")
@@ -125,13 +130,25 @@ def _download_loop(page, ds, refs_meta, delay_ms):
     return new
 
 
-def _list_all(page, body, start_cutoff):
-    """List receipts, newest first. De-dupe by ref and stop early once results
-    pass below `start_cutoff` (YYYY-MM-DD) — the API sorts transactionDate desc,
-    so older pages can't contain anything inside our window.
-    """
-    log.info("listing receipts from the Bunnings API…")
-    seen, refs, token, pages = set(), [], None, 0
+def _date_windows(start_iso, end_iso, days=30):
+    """Yield (start, end) ISO sub-windows of `days` each, oldest first, covering
+    [start_iso, end_iso]. Chunking keeps each request small so we get the full
+    history without depending on the API's continuation-token pagination."""
+    import datetime as dt
+    s = dt.date.fromisoformat(start_iso[:10])
+    e = dt.date.fromisoformat(end_iso[:10])
+    cur = s
+    while cur < e:
+        nxt = min(cur + dt.timedelta(days=days), e)
+        yield cur.isoformat() + "T00:00:00", nxt.isoformat() + "T00:00:00"
+        cur = nxt
+
+
+def _list_window(page, start_iso, end_iso, seen):
+    """Paginate one date window; collect unique refs into `seen`. Returns the
+    new receipt dicts found in this window."""
+    body = api.search_body(start_iso, end_iso)
+    found, token, pages = [], None, 0
     while True:
         raw = api.search_page(page, body, token)
         items, token = api.shape_listing(raw)
@@ -140,22 +157,24 @@ def _list_all(page, body, start_cutoff):
             r = it.get("ref")
             if r and r not in seen:
                 seen.add(r)
-                refs.append(it)
+                found.append(it)
                 new_here += 1
         pages += 1
-        log.info("  page %d: %d rows (%d new, %d unique so far)",
-                 pages, len(items), new_here, len(refs))
-        dates = [it["date"][:10] for it in items if it.get("date")]
-        if dates and max(dates) < start_cutoff:
-            log.info("  whole page older than %s — stopping listing", start_cutoff)
+        if not token or new_here == 0 or pages >= sync_logic.MAX_PAGES:
             break
-        if new_here == 0:
-            log.info("  page added no new receipts — stopping (pagination exhausted)")
-            break
-        if not token or pages >= sync_logic.MAX_PAGES:
-            if pages >= sync_logic.MAX_PAGES:
-                log.warning("hit MAX_PAGES (%d) — stopping listing", sync_logic.MAX_PAGES)
-            break
+    return found
+
+
+def _list_all(page, start_iso, end_iso):
+    """List every receipt in [start_iso, end_iso] by walking date windows."""
+    log.info("listing receipts %s … %s", start_iso[:10], end_iso[:10])
+    seen, refs = set(), []
+    for ws, we in _date_windows(start_iso, end_iso):
+        w = _list_window(page, ws, we, seen)
+        refs.extend(w)
+        if w:
+            log.info("  %s..%s: %d receipts (%d total)", ws[:10], we[:10], len(w), len(refs))
+    log.info("listed %d unique receipts", len(refs))
     return refs
 
 
@@ -163,24 +182,39 @@ def run_sync(args):
     ds = DataStore(DATA_DIR)
     ds.cleanup_tmp()
     # Safety: if the corpus on disk is much smaller than the last recorded count,
-    # something deleted receipts (e.g. data/ was cleared). The live API only
-    # serves RECENT receipts, so a sync can't rebuild old history — warn loudly.
+    # something deleted receipts (e.g. data/ was cleared) — warn loudly.
     prior = ds.load_state().get("receipts", 0)
     have = len(ds.pdf_refs_on_disk())
     if prior and have < prior * 0.9:
         log.warning("WARNING: only %d receipts on disk but %d were recorded "
-                    "previously. Your data/ may have been cleared. The Bunnings "
-                    "API only returns recent receipts, so older ones can't be "
-                    "re-fetched — restore them with `sync.py --migrate` if you "
-                    "have the original corpus before continuing.", have, prior)
+                    "previously — data/ may have been cleared. Restore with "
+                    "`sync.py --migrate` if you have the original corpus.", have, prior)
+
+    full = args.full or bool(args.start)
+    # A full/explicit-start run deep-verifies every cached receipt is correct.
+    if full:
+        log.info("verifying cached receipts…")
+        v = build.verify_cache(ds)
+        log.info("verified %d cached receipts (%d corrupt PDFs to re-download, "
+                 "%d barcodes unreadable)", v["checked"],
+                 len(v["corrupt_pdf"]), len(v["barcode_null"]))
+        # Drop corrupt PDFs so the sync re-downloads them cleanly.
+        for ref in v["corrupt_pdf"]:
+            try:
+                os.remove(ds.pdf_path(ref))
+            except OSError:
+                pass
     # self-heal any orphaned PDFs before touching the network
     build.rebuild_from_disk(ds)
 
     from playwright.sync_api import sync_playwright
     today = __import__("datetime").date.today().isoformat()
     state = ds.load_state()
-    start, end = sync_logic.compute_window(state, today, args.full)
-    body = api.search_body(start, end)
+    if args.start:
+        start = args.start[:10] + "T00:00:00"
+        end = sync_logic._plus_one_day(today)
+    else:
+        start, end = sync_logic.compute_window(state, today, full)
 
     token = auth.load_token(args.token, repo_root=REPO_ROOT) if args.token else None
 
@@ -203,18 +237,16 @@ def run_sync(args):
         context, page = auth.open_logged_in_page(
             pw, headless=args.headless, token=token, keep_session_dir=keep,
             auth_probe=probe)
-        cutoff = start[:10]
+        cutoff, end_cut = start[:10], end[:10]
         try:
             # listing with one re-login retry on auth expiry
             try:
-                refs_meta = _list_all(page, body, cutoff)
+                refs_meta = _list_all(page, start, end)
             except api.AuthExpired:
                 log.warning("session expired during listing — re-logging in")
                 context, page = _relogin(context)
-                refs_meta = _list_all(page, body, cutoff)
-            # Safety net: keep only receipts actually within [start, end], in case
-            # the server ignored the date window in the request body.
-            end_cut = end[:10]
+                refs_meta = _list_all(page, start, end)
+            # Safety net: keep only receipts actually within [start, end].
             before = len(refs_meta)
             refs_meta = [m for m in refs_meta
                          if m.get("date") and cutoff <= m["date"][:10] <= end_cut]
@@ -276,6 +308,17 @@ def main(argv=None):
         latest, total = save_state_from_store(ds)
         print(f"corpus now {total} receipts, latest {latest} — future "
               f"`sync.py` runs will fetch only newer ones.")
+        if not args.no_html and not args.no_open:
+            open_html()
+        return 0
+    if args.verify:
+        ds = DataStore(DATA_DIR)
+        v = build.verify_cache(ds)
+        do_rebuild(DATA_DIR, write_html=not args.no_html)
+        latest, total = save_state_from_store(ds)
+        print(f"verify: checked {v['checked']} cached receipts | "
+              f"corrupt PDFs: {len(v['corrupt_pdf'])} {v['corrupt_pdf'][:5]} | "
+              f"unreadable barcodes: {len(v['barcode_null'])} | total {total}")
         if not args.no_html and not args.no_open:
             open_html()
         return 0

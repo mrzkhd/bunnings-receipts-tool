@@ -76,6 +76,47 @@ def ensure_derived(ds, ref):
     return flags
 
 
+def verify_cache(ds):
+    """Deep-check every cached receipt and re-derive it from the PDF.
+
+    For each PDF on disk: validate it's a real, non-trivial PDF, then re-extract
+    text, re-parse line items, and re-decode the barcode (overwriting the
+    sidecars/meta). Catches silent corruption and stale/incorrect cached data.
+    Returns a summary including any corrupt PDFs (which should be re-downloaded).
+    """
+    summary = {"checked": 0, "corrupt_pdf": [], "reparsed": 0,
+               "barcode_ok": 0, "barcode_null": []}
+    for ref in sorted(ds.pdf_refs_on_disk()):
+        p = ds.pdf_path(ref)
+        try:
+            blob = open(p, "rb").read()
+        except OSError as e:
+            log.warning("cannot read %s: %s", ref, e)
+            summary["corrupt_pdf"].append(ref)
+            continue
+        if blob[:4] != b"%PDF" or len(blob) < 1024:
+            log.warning("corrupt/short PDF for %s (%d bytes) — re-download it",
+                        ref, len(blob))
+            summary["corrupt_pdf"].append(ref)
+            continue
+        try:
+            text = extract_text(p)
+            ds.write_text(ref, text)
+            ds.write_parsed(ref, parse_items(text))
+            summary["reparsed"] += 1
+        except Exception as e:  # noqa: BLE001 - non-fatal
+            log.warning("text/parse failed for %s: %s", ref, e)
+        try:
+            ds.upsert_meta(ref, {"barcode": extract_barcode_payload(p)})
+            summary["barcode_ok"] += 1
+        except BarcodeError as e:
+            log.warning("barcode decode failed for %s: %s", ref, e)
+            ds.upsert_meta(ref, {"barcode": None})
+            summary["barcode_null"].append(ref)
+        summary["checked"] += 1
+    return summary
+
+
 def rebuild_from_disk(ds):
     ds.cleanup_tmp()
     summary = {"processed": 0, "meta_created": 0, "barcodes_decoded": 0,
