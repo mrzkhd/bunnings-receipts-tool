@@ -162,6 +162,17 @@ def _list_all(page, body, start_cutoff):
 def run_sync(args):
     ds = DataStore(DATA_DIR)
     ds.cleanup_tmp()
+    # Safety: if the corpus on disk is much smaller than the last recorded count,
+    # something deleted receipts (e.g. data/ was cleared). The live API only
+    # serves RECENT receipts, so a sync can't rebuild old history — warn loudly.
+    prior = ds.load_state().get("receipts", 0)
+    have = len(ds.pdf_refs_on_disk())
+    if prior and have < prior * 0.9:
+        log.warning("WARNING: only %d receipts on disk but %d were recorded "
+                    "previously. Your data/ may have been cleared. The Bunnings "
+                    "API only returns recent receipts, so older ones can't be "
+                    "re-fetched — restore them with `sync.py --migrate` if you "
+                    "have the original corpus before continuing.", have, prior)
     # self-heal any orphaned PDFs before touching the network
     build.rebuild_from_disk(ds)
 
