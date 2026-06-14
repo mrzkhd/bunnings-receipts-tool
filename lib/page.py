@@ -135,7 +135,8 @@ tr.hit td{{background:#332b05}} tr.hit td.it{{color:#ffe98a}}
 .hidden{{display:none}}
 #ov{{position:fixed;inset:0;background:rgba(0,0,0,.7);display:none;align-items:center;justify-content:center;z-index:10}}
 #ov.on{{display:flex}}
-#mb{{background:#fff;color:#000;border-radius:12px;padding:20px;max-width:90vw;text-align:center}}
+#mb{{background:#fff;color:#000;border-radius:12px;padding:20px;max-width:90vw;text-align:center;overflow:hidden}}
+#mbbc svg{{max-width:100%;height:auto;display:block;margin:0 auto}}
 #mb .meta{{margin:0 0 12px;font:13px/1.4 -apple-system,sans-serif;color:#222}}
 #mb .pay{{font-family:ui-monospace,monospace;font-size:13px;color:#444;margin-top:8px;word-break:break-all}}
 #mb .none{{color:#a00;font-weight:600}}

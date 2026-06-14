@@ -30,5 +30,16 @@ def test_render_contains_payload_and_modal_hooks():
     assert "code128svg" in html
 
 
+def test_barcode_svg_is_responsive_on_mobile():
+    html = render_page(_sample())
+    # the modal barcode SVG must scale down to fit narrow (mobile) viewports
+    # instead of overflowing off-screen at its intrinsic pixel width
+    assert "#mbbc svg{max-width:100%;height:auto" in html
+    # the modal box must clamp its width so max-width:90vw is actually enforced
+    # and a wide SVG can't stretch the box past it (order-independent checks)
+    mb_rule = html.split("#mb{", 1)[1].split("}", 1)[0]
+    assert "max-width:90vw" in mb_rule and "overflow:hidden" in mb_rule
+
+
 def test_render_is_deterministic():
     assert render_page(_sample()) == render_page(_sample())
